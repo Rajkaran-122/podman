@@ -102,6 +102,8 @@ function _assert_mainpid_is_conmon() {
     export NOTIFY_SOCKET=$PODMAN_TMPDIR/ignore.sock
     _start_socat
 
+    # Prefetch so a first-time pull cannot contaminate the captured cid.
+    _prefetch $IMAGE
     run_podman create --rm --sdnotify=ignore $IMAGE printenv NOTIFY_SOCKET
     cid="$output"
 
