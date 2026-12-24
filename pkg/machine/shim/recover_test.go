@@ -2,6 +2,9 @@ package shim
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	gvproxy "github.com/containers/gvisor-tap-vsock/pkg/types"
@@ -92,10 +95,26 @@ func (f *fakeProvider) RecoverAPIForwarding(mc *vmconfigs.MachineConfig) error {
 	return nil
 }
 
-func machines(providers map[string]*fakeProvider) map[string]knownMachineConfig {
+// testMachineConfig returns a MachineConfig loaded through the production
+// load path so that its per-machine lockfile is initialized.
+func testMachineConfig(t *testing.T, name string) *vmconfigs.MachineConfig {
+	t.Helper()
+	configDir := t.TempDir()
+	configJSON := fmt.Sprintf(`{"Name":%q,"Version":%d}`, name, vmconfigs.MachineConfigVersion)
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, name+".json"), []byte(configJSON), 0o600))
+	dirFile, err := machineDefine.NewMachineFile(configDir, nil)
+	require.NoError(t, err)
+	dirs := &machineDefine.MachineDirs{ConfigDir: dirFile}
+	mc, err := vmconfigs.LoadMachineByName(name, dirs)
+	require.NoError(t, err)
+	return mc
+}
+
+func machines(t *testing.T, providers map[string]*fakeProvider) map[string]knownMachineConfig {
+	t.Helper()
 	mcs := make(map[string]knownMachineConfig, len(providers))
 	for name, p := range providers {
-		mcs[name] = knownMachineConfig{Provider: p, MachineConfig: &vmconfigs.MachineConfig{Name: name}}
+		mcs[name] = knownMachineConfig{Provider: p, MachineConfig: testMachineConfig(t, name)}
 	}
 	return mcs
 }
@@ -106,7 +125,7 @@ func TestRecoverAPIForwardingNoMachines(t *testing.T) {
 
 func TestRecoverAPIForwardingRunningMachine(t *testing.T) {
 	p := &fakeProvider{state: machineDefine.Running}
-	err := recoverAPIForwarding(machines(map[string]*fakeProvider{"vm1": p}))
+	err := recoverAPIForwarding(machines(t, map[string]*fakeProvider{"vm1": p}))
 	require.NoError(t, err)
 	require.Len(t, p.recovered, 1)
 	assert.Equal(t, "vm1", p.recovered[0].Name)
@@ -114,7 +133,7 @@ func TestRecoverAPIForwardingRunningMachine(t *testing.T) {
 
 func TestRecoverAPIForwardingSkipsStoppedMachine(t *testing.T) {
 	p := &fakeProvider{state: machineDefine.Stopped}
-	err := recoverAPIForwarding(machines(map[string]*fakeProvider{"vm1": p}))
+	err := recoverAPIForwarding(machines(t, map[string]*fakeProvider{"vm1": p}))
 	require.NoError(t, err)
 	assert.Empty(t, p.recovered)
 }
@@ -124,7 +143,7 @@ func TestRecoverAPIForwardingSkipsNonRecoverer(t *testing.T) {
 	// must be skipped without invoking recovery.
 	p := &fakeProvider{state: machineDefine.Running}
 	mcs := map[string]knownMachineConfig{
-		"vm1": {Provider: struct{ vmconfigs.VMProvider }{p}, MachineConfig: &vmconfigs.MachineConfig{Name: "vm1"}},
+		"vm1": {Provider: struct{ vmconfigs.VMProvider }{p}, MachineConfig: testMachineConfig(t, "vm1")},
 	}
 	assert.NoError(t, recoverAPIForwarding(mcs))
 	assert.Empty(t, p.recovered)
@@ -135,7 +154,7 @@ func TestRecoverAPIForwardingErrorDoesNotBlockOthers(t *testing.T) {
 		return errors.New("proxy failed")
 	}}
 	good := &fakeProvider{state: machineDefine.Running}
-	err := recoverAPIForwarding(machines(map[string]*fakeProvider{"bad": bad, "good": good}))
+	err := recoverAPIForwarding(machines(t, map[string]*fakeProvider{"bad": bad, "good": good}))
 	require.Error(t, err)
 	assert.Len(t, bad.recovered, 1)
 	assert.Len(t, good.recovered, 1)
@@ -143,19 +162,18 @@ func TestRecoverAPIForwardingErrorDoesNotBlockOthers(t *testing.T) {
 
 func TestRecoverAPIForwardingStateErrorSkipsMachine(t *testing.T) {
 	p := &fakeProvider{stateErr: errors.New("wsl not running")}
-	err := recoverAPIForwarding(machines(map[string]*fakeProvider{"vm1": p}))
+	err := recoverAPIForwarding(machines(t, map[string]*fakeProvider{"vm1": p}))
 	require.NoError(t, err)
 	assert.Empty(t, p.recovered)
 }
 
 func TestRecoverAPIForwardingIdempotent(t *testing.T) {
 	p := &fakeProvider{state: machineDefine.Running}
-	mcs := machines(map[string]*fakeProvider{"vm1": p})
+	mcs := machines(t, map[string]*fakeProvider{"vm1": p})
 	require.NoError(t, recoverAPIForwarding(mcs))
 	require.NoError(t, recoverAPIForwarding(mcs))
 	assert.Len(t, p.recovered, 2)
 }
 
-// Note: Lock behavior (defer ensures per-machine lock release) is verified in
-// E2E tests with actual machine configs. Unit tests verify recovery logic without
-// full machine lock initialization to avoid complex test setup dependencies.
+// Note: machine configs are loaded through vmconfigs.LoadMachineByName so the
+// per-machine lockfile is initialized exactly as in production.
