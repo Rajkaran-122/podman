@@ -18,8 +18,7 @@ func TestEnsureAPIForwardingCommandIsHidden(t *testing.T) {
 
 	var sawCommand bool
 	for _, c := range registry.Commands {
-		switch c.Command {
-		case ensureAPIForwardingCommand:
+		if c.Command == ensureAPIForwardingCommand {
 			sawCommand = true
 			assert.Same(t, systemCmd, c.Parent)
 		}
